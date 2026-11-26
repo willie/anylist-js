@@ -17,10 +17,6 @@ const AnyList = require('anylist');
 
 const any = new AnyList({email: 'hi@here.com', password: 'password'});
 
-any.on('lists-update', lists => {
-  console.log('Lists were updated!');
-});
-
 any.login().then(async () => {
   await any.getLists();
 
