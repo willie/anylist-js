@@ -1,4 +1,7 @@
+const fs = require('fs');
 const http = require('http');
+const os = require('os');
+const path = require('path');
 const { expect } = require('chai');
 const AnyList = require('../lib/index');
 
@@ -190,6 +193,51 @@ describe('user data cache', function() {
 		});
 		expect(failed).to.equal(true);
 		expect(anyList._userData.recipeCollections.get('dinners').recipeIds).to.deep.equal(['soup']);
+	});
+
+	it('resumes from its saved copy with a sync, not a download', async function() {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anylist-js-test-'));
+		const userDataFile = path.join(dir, 'user-data.json');
+		const newClient = () => {
+			const client = new AnyList({ email: 'x', password: 'x', credentialsFile: null, userDataFile });
+			client.clientId = 'test-client';
+			client.accessToken = 'test-token';
+			client.uid = 'user-a';
+			client.client = client.client.extend({ prefixUrl: baseUrl });
+			return client;
+		};
+
+		const first = newClient();
+		await first.getLists();
+
+		const second = newClient();
+		await second._loadUserData();
+		respond = (request, res) => {
+			res.statusCode = 304;
+			res.end();
+		};
+
+		const lists = await second.getLists();
+		expect(lists.map(l => l.name)).to.deep.equal(['Groceries']);
+		expect((await second.getRecipeCollections(true)).map(c => c.recipeIds)).to.deep.equal([['soup']]);
+		expect(second._userData.mealPlanLogicalTimestamp.toNumber()).to.equal(3);
+		const [, resumed] = userDataRequests();
+		expect(formPart(resumed.body, 'timestamps')).to.not.equal(undefined);
+		expect((fs.statSync(userDataFile).mode & 0o777).toString(8)).to.equal('600');
+	});
+
+	it('ignores a saved copy from another account', async function() {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anylist-js-test-'));
+		const userDataFile = path.join(dir, 'user-data.json');
+		const first = new AnyList({ email: 'x', password: 'x', credentialsFile: null, userDataFile });
+		Object.assign(first, { clientId: 'c', accessToken: 't', uid: 'user-a' });
+		first.client = first.client.extend({ prefixUrl: baseUrl });
+		await first.getLists();
+
+		const second = new AnyList({ email: 'x', password: 'x', credentialsFile: null, userDataFile });
+		second.uid = 'user-b';
+		await second._loadUserData();
+		expect(second._userData.loadedOnce).to.equal(false);
 	});
 
 	it('refreshes the access token once for concurrent 401s', async function() {

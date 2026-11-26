@@ -346,4 +346,56 @@ describe('user data state', function() {
 		expect(timestamps.starterListSettingsTimestamp.identifier).to.equal('list-settings-timestamp');
 		expect(timestamps.mobileAppSettingsTimestamp.identifier).to.equal('mobile-app-settings-timestamp');
 	});
+
+	it('saves and restores every domain', function() {
+		const state = new UserDataState();
+		state.applyUserData(decode('PBUserDataResponse', {
+			shoppingListsResponse: {
+				newLists: [{ identifier: 'l', name: 'L', timestamp: 1, items: [{ identifier: 'i', name: 'Milk' }] }],
+				orderedIds: ['l'],
+				listResponses: [{
+					listId: 'l',
+					logicalTimestamp: 4,
+					stores: [{ identifier: 's', name: 'Store' }],
+					storeFilters: [{ identifier: 'f', name: 'Filter' }],
+					categoryGroupResponses: [{ categoryGroup: { identifier: 'g', name: 'G', categories: [{ identifier: 'c', name: 'C', categoryGroupId: 'g' }] } }],
+					categorizationRules: [{ identifier: 'r', listId: 'l' }],
+				}],
+			},
+			listFoldersResponse: { listDataId: 'd', rootFolderId: 'root', listFolders: [{ identifier: 'folder', timestamp: 2 }] },
+			recipeDataResponse: { recipeDataId: 'rd', timestamp: 3, recipes: [{ identifier: 'r1', name: 'Soup' }], recipeCollections: [{ identifier: 'rc', recipeIds: ['r1'] }], includesRecipeCollectionIds: true, recipeCollectionIds: ['rc'] },
+			mealPlanningCalendarResponse: { calendarId: 'cal', responseVersion: 1, logicalTimestamp: 9, events: [{ identifier: 'e' }], labels: [{ identifier: 'lab' }], templates: [{ identifier: 't' }], templateEvents: [{ identifier: 'te' }], templateGroups: [{ identifier: 'tg' }] },
+			categorizedItemsResponse: { timestamp: { identifier: 'all', timestamp: 5 }, categorizedItems: [{ identifier: 'ci', name: 'eggs' }] },
+			userCategoriesResponse: { identifier: 'uc', timestamp: 6, categories: [{ identifier: 'u1' }], groupings: [{ identifier: 'gr' }] },
+			listSettingsResponse: { timestamp: { identifier: 'all', timestamp: 7 }, settings: [{ identifier: 'ls', listId: 'l' }] },
+			starterListSettingsResponse: { timestamp: { identifier: 'all', timestamp: 8 }, settings: [{ identifier: 'sls', listId: 'sl' }] },
+			starterListsResponse: {
+				userListsResponse: { listResponses: [{ starterList: { identifier: 'sl', timestamp: 1 } }] },
+				recentItemListsResponse: { listResponses: [{ starterList: { identifier: 'recent', timestamp: 1 } }] },
+				favoriteItemListsResponse: { listResponses: [{ starterList: { identifier: 'fav', timestamp: 1 } }] },
+			},
+			orderedStarterListIdsResponse: { identifiers: ['sl'], timestamp: 10 },
+			mobileAppSettingsResponse: { identifier: 'm', timestamp: 11 },
+		}));
+
+		const saved = JSON.parse(JSON.stringify(state.toJSON(pb)));
+		const restored = UserDataState.fromJSON(pb, saved);
+
+		expect(restored.toJSON(pb)).to.deep.equal(saved);
+		expect(sentTimestamps(restored, 'u')).to.deep.equal(sentTimestamps(state, 'u'));
+		expect(restored.listCategories.get('l').get('c').name).to.equal('C');
+		expect(restored.mealPlanLogicalTimestamp.toNumber()).to.equal(9);
+		for (const [key, value] of Object.entries(saved)) {
+			const empty = value === null || value === 0 || value === '0' || (Array.isArray(value) && value.length === 0);
+			if (!['loadedOnce', 'mealPlanResponseVersion'].includes(key)) {
+				expect(empty, `${key} was not populated by the test response`).to.equal(false);
+			}
+		}
+	});
+
+	it('refuses to save a field it has no saved form for', function() {
+		const state = new UserDataState();
+		state.somethingNew = new Map();
+		expect(() => state.toJSON(pb)).to.throw('somethingNew');
+	});
 });
