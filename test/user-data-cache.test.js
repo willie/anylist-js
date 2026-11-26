@@ -5,26 +5,40 @@ const AnyList = require('../lib/index');
 // Runs against a local HTTP server standing in for www.anylist.com, so it needs
 // no credentials and sends AnyList no traffic.
 describe('user data cache', function() {
+	const pb = new AnyList({ email: 'x', password: 'x' }).protobuf;
+	const userData = fields => new pb.PBUserDataResponse(fields).toBuffer();
+	const fullResponse = userData({
+		shoppingListsResponse: {
+			newLists: [{ identifier: 'groceries', name: 'Groceries', timestamp: 1, items: [] }],
+			listResponses: [],
+		},
+		recipeDataResponse: {
+			recipeDataId: 'recipe-data',
+			timestamp: 7,
+			recipes: [{ identifier: 'soup', name: 'Soup' }],
+			recipeCollections: [{ identifier: 'dinners', name: 'Dinners', recipeIds: ['soup'] }],
+		},
+		starterListsResponse: {
+			recentItemListsResponse: { listResponses: [] },
+			favoriteItemListsResponse: { listResponses: [] },
+		},
+		mealPlanningCalendarResponse: { calendarId: 'calendar', responseVersion: 1, logicalTimestamp: 3 },
+	});
+
 	let server;
 	let baseUrl;
-	let userDataBody;
 	let requests;
+	let respond;
 
 	before(async function() {
-		const pb = new AnyList({ email: 'x', password: 'x' }).protobuf;
-		userDataBody = new pb.PBUserDataResponse({
-			shoppingListsResponse: { newLists: [], listResponses: [] },
-			recipeDataResponse: { recipes: [], recipeCollections: [] },
-			starterListsResponse: {
-				recentItemListsResponse: { listResponses: [] },
-				favoriteItemListsResponse: { listResponses: [] },
-			},
-			mealPlanningCalendarResponse: { calendarId: 'calendar' },
-		}).toBuffer();
-
 		server = http.createServer((req, res) => {
-			requests.push(req.url);
-			res.end(req.url === '/data/user-data/get' ? userDataBody : '');
+			const chunks = [];
+			req.on('data', chunk => chunks.push(chunk));
+			req.on('end', () => {
+				const request = { url: req.url, body: Buffer.concat(chunks), authorization: req.headers.authorization };
+				requests.push(request);
+				respond(request, res);
+			});
 		});
 		await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 		baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -37,18 +51,32 @@ describe('user data cache', function() {
 	let anyList;
 	beforeEach(function() {
 		requests = [];
-		anyList = new AnyList({ email: 'x', password: 'x' });
+		respond = (request, res) => res.end(request.url === '/data/user-data/get' ? fullResponse : '');
+		anyList = new AnyList({ email: 'x', password: 'x', credentialsFile: null });
 		anyList.clientId = 'test-client';
 		anyList.accessToken = 'test-token';
 		anyList.client = anyList.client.extend({ prefixUrl: baseUrl });
+		anyList.authClient = anyList.authClient.extend({ prefixUrl: baseUrl });
 	});
 
-	const userDataFetches = () => requests.filter(url => url === '/data/user-data/get').length;
+	const userDataRequests = () => requests.filter(r => r.url === '/data/user-data/get');
+	// The multipart part named `name`, or undefined.
+	const formPart = (body, name) => {
+		const text = body.toString('latin1');
+		const start = text.indexOf(`name="${name}"`);
+		if (start === -1) {
+			return undefined;
+		}
+
+		const dataStart = text.indexOf('\r\n\r\n', start) + 4;
+		const dataEnd = text.indexOf('\r\n--', dataStart);
+		return Buffer.from(text.slice(dataStart, dataEnd), 'latin1');
+	};
 
 	it('fetches on every refresh while no websocket is open', async function() {
 		await anyList.getLists();
 		await anyList.getLists();
-		expect(userDataFetches()).to.equal(2);
+		expect(userDataRequests()).to.have.length(2);
 	});
 
 	it('reuses the data while the websocket is open and nothing changed', async function() {
@@ -57,7 +85,7 @@ describe('user data cache', function() {
 		await anyList.getLists();
 		await anyList.getRecipes(true);
 		await anyList.getMealPlanningCalendarEvents(true);
-		expect(userDataFetches()).to.equal(1);
+		expect(userDataRequests()).to.have.length(1);
 	});
 
 	it('fetches again after a push marks the data stale', async function() {
@@ -65,7 +93,7 @@ describe('user data cache', function() {
 		await anyList.getLists();
 		anyList._onWebSocketMessage('refresh-user-recipe-data');
 		await anyList.getRecipes(true);
-		expect(userDataFetches()).to.equal(2);
+		expect(userDataRequests()).to.have.length(2);
 	});
 
 	it('ignores heartbeats', async function() {
@@ -73,7 +101,7 @@ describe('user data cache', function() {
 		await anyList.getLists();
 		anyList._onWebSocketMessage('--heartbeat--');
 		await anyList.getLists();
-		expect(userDataFetches()).to.equal(1);
+		expect(userDataRequests()).to.have.length(1);
 	});
 
 	it('fetches again after this client writes', async function() {
@@ -81,6 +109,110 @@ describe('user data cache', function() {
 		await anyList.getLists();
 		await anyList.client.post('data/shopping-lists/update');
 		await anyList.getLists();
-		expect(userDataFetches()).to.equal(2);
+		expect(userDataRequests()).to.have.length(2);
+	});
+
+	it('sends what it has after the first download', async function() {
+		await anyList.getLists();
+		await anyList.getLists();
+		const [first, second] = userDataRequests();
+
+		expect(formPart(first.body, 'timestamps')).to.equal(undefined);
+		expect(formPart(first.body, 'client_info')).to.not.equal(undefined);
+
+		const timestamps = pb.PBUserDataClientTimestamps.decode(formPart(second.body, 'timestamps'));
+		expect(timestamps.shoppingListTimestamps.timestamps.map(t => [t.identifier, t.timestamp]))
+			.to.deep.equal([['groceries', 1]]);
+		expect(timestamps.userRecipeDataTimestamp.identifier).to.equal('recipe-data');
+		expect(timestamps.userRecipeDataTimestamp.timestamp).to.equal(7);
+		expect(timestamps.mealPlanningCalendarTimestamp.logicalTimestamp.toNumber()).to.equal(3);
+	});
+
+	it('keeps its data when AnyList answers 304', async function() {
+		await anyList.getLists();
+		respond = (request, res) => {
+			res.statusCode = 304;
+			res.end();
+		};
+
+		const lists = await anyList.getLists();
+		expect(lists.map(l => l.name)).to.deep.equal(['Groceries']);
+		expect((await anyList.getRecipes(true)).map(r => r.name)).to.deep.equal(['Soup']);
+	});
+
+	it('merges a partial response into what it has', async function() {
+		await anyList.getLists();
+		respond = (request, res) => res.end(userData({
+			shoppingListsResponse: {
+				newLists: [{ identifier: 'hardware', name: 'Hardware', timestamp: 2, items: [] }],
+				modifiedLists: [{ identifier: 'groceries', name: 'Food', timestamp: 3, items: [] }],
+			},
+		}));
+
+		const lists = await anyList.getLists();
+		expect(lists.map(l => l.name)).to.deep.equal(['Food', 'Hardware']);
+		// Domains missing from the response are unchanged.
+		expect((await anyList.getRecipes(true)).map(r => r.name)).to.deep.equal(['Soup']);
+	});
+
+	it('shares one request between concurrent refreshes', async function() {
+		await Promise.all([anyList.getLists(), anyList.getRecipes(true), anyList.getLists()]);
+		expect(userDataRequests()).to.have.length(1);
+	});
+
+	it('fetches again when a push arrives during a shared request', async function() {
+		anyList._webSocketOpen = true;
+		respond = (request, res) => {
+			if (userDataRequests().length === 1) {
+				anyList._onWebSocketMessage('refresh-shopping-lists');
+			}
+
+			res.end(fullResponse);
+		};
+
+		await Promise.all([anyList.getLists(), anyList.getLists()]);
+		await anyList.getLists();
+		// The push during the first download forces exactly one more.
+		expect(userDataRequests()).to.have.length(2);
+	});
+
+	it('leaves its data alone when a collection edit fails', async function() {
+		anyList._webSocketOpen = true;
+		const [collection] = await anyList.getRecipeCollections(true);
+		respond = (request, res) => {
+			res.statusCode = 500;
+			res.end();
+		};
+
+		let failed = false;
+		await collection.addRecipe('bread').catch(() => {
+			failed = true;
+		});
+		expect(failed).to.equal(true);
+		expect(anyList._userData.recipeCollections.get('dinners').recipeIds).to.deep.equal(['soup']);
+	});
+
+	it('refreshes the access token once for concurrent 401s', async function() {
+		respond = (request, res) => {
+			if (request.url === '/auth/token/refresh') {
+				res.end(JSON.stringify({ access_token: 'new-token', refresh_token: 'new-refresh' }));
+				return;
+			}
+
+			if (request.authorization !== 'Bearer new-token') {
+				res.statusCode = 401;
+				res.end();
+				return;
+			}
+
+			res.end('');
+		};
+
+		anyList.refreshToken = 'old-refresh';
+		await Promise.all([
+			anyList.client.post('data/shopping-lists/update'),
+			anyList.client.post('data/shopping-lists/update'),
+		]);
+		expect(requests.filter(r => r.url === '/auth/token/refresh')).to.have.length(1);
 	});
 });
