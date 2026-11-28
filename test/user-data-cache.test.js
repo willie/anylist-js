@@ -240,6 +240,25 @@ describe('user data cache', function() {
 		expect(second._userData.loadedOnce).to.equal(false);
 	});
 
+	it('resends the form after refreshing an expired token', async function() {
+		respond = (request, res) => {
+			if (request.url === '/auth/token/refresh') {
+				res.end(JSON.stringify({ access_token: 'new-token', refresh_token: 'new-refresh' }));
+			} else if (request.authorization === 'Bearer new-token') {
+				res.end(fullResponse);
+			} else {
+				res.statusCode = 401;
+				res.end();
+			}
+		};
+
+		anyList.refreshToken = 'old-refresh';
+		const lists = await anyList.getLists();
+		expect(lists.map(l => l.name)).to.deep.equal(['Groceries']);
+		const [, retried] = userDataRequests();
+		expect(formPart(retried.body, 'client_info')).to.not.equal(undefined);
+	});
+
 	it('refreshes the access token once for concurrent 401s', async function() {
 		respond = (request, res) => {
 			if (request.url === '/auth/token/refresh') {
