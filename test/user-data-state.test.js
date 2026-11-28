@@ -62,6 +62,10 @@ describe('user data state', function() {
 
 		expect(ts.shoppingListTimestamps.timestamps[0].identifier).to.equal('l');
 		expect(ts.shoppingListLogicalTimestamps.timestamps[0].logicalTimestamp.toNumber()).to.equal(3);
+		// The web client keys each list's logical timestamp this way; the server
+		// resends the whole list when it gets the bare list id.
+		expect(ts.shoppingListLogicalTimestamps.timestamps[0].identifier).to.equal('ALShoppingListLogicalTimestampID-l');
+		expect(ts.shoppingListLogicalTimestamps.timestamps[0].description).to.equal('l');
 		expect(ts.userRecipeDataTimestamp.timestamp).to.equal(4);
 		expect(ts.mealPlanningCalendarTimestamp.logicalTimestamp.toNumber()).to.equal(5);
 		expect(ts.orderedStarterListIdsTimestamp.identifier).to.equal('u');
