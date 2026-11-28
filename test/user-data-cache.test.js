@@ -91,6 +91,21 @@ describe('user data cache', function() {
 		expect(line).to.match(new RegExp(`^\\[anylist\\] POST /data/user-data/get → 200 sent:${sent}B received:${fullResponse.length}B \\(\\d+ms\\)$`));
 	});
 
+	it('logs the bytes of each domain a sync received', async function() {
+		const logged = [];
+		const {error} = console;
+		console.error = (...args) => logged.push(args.join(' '));
+		try {
+			await anyList.getLists();
+		} finally {
+			console.error = error;
+		}
+
+		const response = pb.PBUserDataResponse.decode(fullResponse);
+		const size = name => response[name].toBuffer().length;
+		expect(logged).to.include(`[anylist] user data received shoppingListsResponse:${size('shoppingListsResponse')}B recipeDataResponse:${size('recipeDataResponse')}B mealPlanningCalendarResponse:${size('mealPlanningCalendarResponse')}B starterListsResponse:${size('starterListsResponse')}B`);
+	});
+
 	it('fetches on every refresh while no websocket is open', async function() {
 		await anyList.getLists();
 		await anyList.getLists();
