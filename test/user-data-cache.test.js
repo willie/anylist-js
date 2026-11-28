@@ -362,6 +362,21 @@ describe('user data cache', function() {
 		expect(formPart(retried.body, 'client_info')).to.not.equal(undefined);
 	});
 
+	it('saves each item change once', async function() {
+		const item = anyList.createItem({ identifier: 'milk', listId: 'groceries', name: 'Milk' });
+		const sent = () => requests
+			.filter(r => r.url === '/data/shopping-lists/update')
+			.map(r => pb.PBListOperationList.decode(formPart(r.body, 'operations')).operations.map(o => o.metadata.handlerId));
+
+		item.name = 'Oat milk';
+		item.name = 'Whole milk';
+		await item.save();
+		item.checked = true;
+		await item.save();
+
+		expect(sent()).to.deep.equal([['set-list-item-name'], ['set-list-item-checked']]);
+	});
+
 	it('refreshes the access token once for concurrent 401s', async function() {
 		respond = (request, res) => {
 			if (request.url === '/auth/token/refresh') {
