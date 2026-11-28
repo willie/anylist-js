@@ -98,6 +98,27 @@ describe('websocket', function() {
 		}
 	};
 
+	it('logs each connection with the messages and bytes it received', async function() {
+		const logged = [];
+		const {error} = console;
+		console.error = (...args) => logged.push(args.join(' '));
+		onConnection = socket => {
+			if (connections.length === 1) {
+				socket.send('refresh-shopping-lists');
+				setTimeout(() => socket.close(4000), 50);
+			}
+		};
+
+		try {
+			anyList._setupWebSocket();
+			await waitFor(() => connections.length === 2 && logged.filter(l => l === '[anylist] websocket open').length === 2);
+		} finally {
+			console.error = error;
+		}
+
+		expect(logged).to.include('[anylist] websocket closed code:4000 messages:1 received:22B');
+	});
+
 	it('refreshes the token and reconnects with it after a 4010 close', async function() {
 		onConnection = socket => {
 			if (connections.length === 1) {

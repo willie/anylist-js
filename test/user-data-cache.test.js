@@ -76,6 +76,21 @@ describe('user data cache', function() {
 		return Buffer.from(text.slice(dataStart, dataEnd), 'latin1');
 	};
 
+	it('logs each AnyList call with its bytes', async function() {
+		const logged = [];
+		const {error} = console;
+		console.error = (...args) => logged.push(args.join(' '));
+		try {
+			await anyList.getLists();
+		} finally {
+			console.error = error;
+		}
+
+		const sent = userDataRequests()[0].body.length;
+		const line = logged.find(l => l.startsWith('[anylist] POST /data/user-data/get'));
+		expect(line).to.match(new RegExp(`^\\[anylist\\] POST /data/user-data/get → 200 sent:${sent}B received:${fullResponse.length}B \\(\\d+ms\\)$`));
+	});
+
 	it('fetches on every refresh while no websocket is open', async function() {
 		await anyList.getLists();
 		await anyList.getLists();
