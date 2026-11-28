@@ -106,6 +106,28 @@ describe('user data cache', function() {
 		expect(logged).to.include(`[anylist] user data received shoppingListsResponse:${size('shoppingListsResponse')}B recipeDataResponse:${size('recipeDataResponse')}B mealPlanningCalendarResponse:${size('mealPlanningCalendarResponse')}B starterListsResponse:${size('starterListsResponse')}B`);
 	});
 
+	it('logs which shopping lists a sync resent and how', async function() {
+		respond = (request, res) => res.end(request.url === '/data/user-data/get' ? userData({
+			shoppingListsResponse: {
+				newLists: [],
+				modifiedLists: [{ identifier: 'groceries-list', name: 'Groceries', timestamp: 2, items: [] }],
+				unmodifiedIds: ['other'],
+				listResponses: [{ listId: 'groceries-list', isFullSync: true, logicalTimestamp: 4 }],
+			},
+		}) : '');
+		const logged = [];
+		const {error} = console;
+		console.error = (...args) => logged.push(args.join(' '));
+		try {
+			await anyList.getLists();
+		} finally {
+			console.error = error;
+		}
+
+		const detail = new pb.PBListResponse({ listId: 'groceries-list', isFullSync: true, logicalTimestamp: 4 }).toBuffer();
+		expect(logged).to.include(`[anylist] shopping lists new:0 modified:1 unmodified:1 grocerie:full:${detail.length}B`);
+	});
+
 	it('fetches on every refresh while no websocket is open', async function() {
 		await anyList.getLists();
 		await anyList.getLists();
