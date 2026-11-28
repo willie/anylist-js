@@ -5,14 +5,29 @@ const AnyList = require('../lib/index');
 
 // A local server stands in for AnyList's websocket and token endpoint.
 describe('websocket', function() {
+	const pb = new AnyList({ email: 'x', password: 'x' }).protobuf;
+	const userDataBody = new pb.PBUserDataResponse({
+		shoppingListsResponse: { newLists: [], listResponses: [] },
+		starterListsResponse: {
+			recentItemListsResponse: { listResponses: [] },
+			favoriteItemListsResponse: { listResponses: [] },
+		},
+	}).toBuffer();
 	let server;
 	let wss;
 	let baseUrl;
 	let connections;
 	let onConnection;
+	let userDataRequests;
 
 	before(async function() {
 		server = http.createServer((req, res) => {
+			if (req.url === '/data/user-data/get') {
+				userDataRequests++;
+				res.end(userDataBody);
+				return;
+			}
+
 			if (req.url === '/auth/token/refresh') {
 				res.end(JSON.stringify({ access_token: 'new-token', refresh_token: 'new-refresh' }));
 				return;
@@ -38,12 +53,14 @@ describe('websocket', function() {
 	let anyList;
 	beforeEach(function() {
 		connections = [];
+		userDataRequests = 0;
 		anyList = new AnyList({ email: 'x', password: 'x', credentialsFile: null });
 		anyList.clientId = 'test-client';
 		anyList.accessToken = 'old-token';
 		anyList.refreshToken = 'old-refresh';
 		anyList.authClient = anyList.authClient.extend({ prefixUrl: `http://${baseUrl}` });
 		anyList._webSocketUrl = `ws://${baseUrl}`;
+		anyList.client = anyList.client.extend({ prefixUrl: `http://${baseUrl}` });
 	});
 
 	afterEach(function() {
@@ -90,5 +107,16 @@ describe('websocket', function() {
 		await new Promise(resolve => setTimeout(resolve, 400));
 		expect(connections).to.have.length(1);
 		expect(anyList._webSocketOpen).to.equal(true);
+	});
+
+	it('syncs once for the first reads after login', async function() {
+		onConnection = socket => socket.on('message', data => socket.send(data));
+		anyList.userDataFile = null;
+
+		await anyList.login();
+		await anyList.getLists();
+		await new Promise(resolve => setTimeout(resolve, 200));
+		await anyList.getLists();
+		expect(userDataRequests).to.equal(1);
 	});
 });
