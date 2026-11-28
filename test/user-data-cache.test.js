@@ -179,6 +179,109 @@ describe('user data cache', function() {
 		expect(userDataRequests()).to.have.length(2);
 	});
 
+	it('fetches again when a write lands after a sync started', async function() {
+		anyList._webSocketOpen = true;
+		await anyList.getLists();
+		let release;
+		const writeArrived = new Promise(resolve => {
+			respond = (request, res) => {
+				if (request.url === '/data/shopping-lists/update') {
+					release = () => res.end('');
+					resolve();
+				} else {
+					res.end(fullResponse);
+				}
+			};
+		});
+
+		const write = anyList.client.post('data/shopping-lists/update');
+		await writeArrived;
+		// This sync is answered before the write lands, so it misses the write.
+		await anyList.getLists();
+		release();
+		await write;
+		await anyList.getLists();
+		expect(userDataRequests()).to.have.length(3);
+	});
+
+	it('fetches again after a failed sync', async function() {
+		anyList._webSocketOpen = true;
+		await anyList.getLists();
+		anyList._onWebSocketMessage('refresh-shopping-lists');
+		const succeed = respond;
+		respond = (request, res) => {
+			res.statusCode = 500;
+			res.end();
+		};
+
+		let failed = false;
+		await anyList.getLists().catch(() => {
+			failed = true;
+		});
+		expect(failed).to.equal(true);
+		respond = succeed;
+		await anyList.getLists();
+		expect(userDataRequests()).to.have.length(3);
+	});
+
+	it('reads recipes from the account data without a refresh', async function() {
+		await anyList.getLists();
+		expect((await anyList.getRecipes()).map(r => r.name)).to.deep.equal(['Soup']);
+	});
+
+	it('gives recipes and collections the recipe data id from the first read', async function() {
+		const [recipe] = await anyList.getRecipes(true);
+		expect(recipe.recipeDataId).to.equal('recipe-data');
+		const [collection] = await anyList.getRecipeCollections(true);
+		expect(collection.recipeDataId).to.equal('recipe-data');
+	});
+
+	it('gives a new recipe the recipe data id before any read', async function() {
+		const recipe = await anyList.createRecipe({ name: 'Bread' });
+		expect(recipe.recipeDataId).to.equal('recipe-data');
+	});
+
+	it('keeps a meal plan date in any time zone', async function() {
+		respond = (request, res) => res.end(userData({
+			mealPlanningCalendarResponse: {
+				calendarId: 'calendar',
+				responseVersion: 1,
+				events: [{ identifier: 'dinner', calendarId: 'calendar', date: '2099-08-15' }],
+			},
+		}));
+		const timeZone = process.env.TZ;
+		try {
+			for (const zone of ['America/Los_Angeles', 'Europe/Berlin']) {
+				process.env.TZ = zone;
+				// eslint-disable-next-line no-await-in-loop
+				const [event] = await anyList.getMealPlanningCalendarEvents(true);
+				expect(event._encode().date, zone).to.equal('2099-08-15');
+				expect(event.date.toISOString().slice(0, 10), zone).to.equal('2099-08-15');
+			}
+		} finally {
+			if (timeZone === undefined) {
+				delete process.env.TZ;
+			} else {
+				process.env.TZ = timeZone;
+			}
+		}
+	});
+
+	it('sends only the recipe being added to or removed from a collection', async function() {
+		const [collection] = await anyList.getRecipeCollections(true);
+		await collection.addRecipe('bread');
+		await collection.removeRecipe('soup');
+
+		const sent = requests
+			.filter(r => r.url === '/data/user-recipe-data/update')
+			.map(r => pb.PBRecipeOperationList.decode(formPart(r.body, 'operations')).operations[0]);
+		expect(sent.map(op => [op.metadata.handlerId, op.recipeCollection.recipeIds])).to.deep.equal([
+			['add-recipes-to-collection', ['bread']],
+			['remove-recipes-from-collection', ['soup']],
+		]);
+		expect(collection.recipeIds).to.deep.equal(['bread']);
+	});
+
 	it('leaves its data alone when a collection edit fails', async function() {
 		anyList._webSocketOpen = true;
 		const [collection] = await anyList.getRecipeCollections(true);

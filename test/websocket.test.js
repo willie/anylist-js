@@ -17,8 +17,10 @@ describe('websocket', function() {
 	let wss;
 	let baseUrl;
 	let connections;
+	let clientIds;
 	let onConnection;
 	let userDataRequests;
+	let refreshFails;
 
 	before(async function() {
 		server = http.createServer((req, res) => {
@@ -29,6 +31,15 @@ describe('websocket', function() {
 			}
 
 			if (req.url === '/auth/token/refresh') {
+				if (refreshFails) {
+					// Slower than the first reconnect delay, so the reconnect waits for it.
+					setTimeout(() => {
+						res.statusCode = 500;
+						res.end();
+					}, 700);
+					return;
+				}
+
 				res.end(JSON.stringify({ access_token: 'new-token', refresh_token: 'new-refresh' }));
 				return;
 			}
@@ -39,6 +50,7 @@ describe('websocket', function() {
 		wss = new WS.Server({ server });
 		wss.on('connection', (socket, req) => {
 			connections.push(req.headers.authorization);
+			clientIds.push(req.headers['x-anyleaf-client-identifier']);
 			onConnection(socket);
 		});
 		await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -50,17 +62,24 @@ describe('websocket', function() {
 		server.close();
 	});
 
+	const newClient = (clientId, accessToken) => {
+		const client = new AnyList({ email: 'x', password: 'x', credentialsFile: null });
+		client.clientId = clientId;
+		client.accessToken = accessToken;
+		client.refreshToken = 'old-refresh';
+		client.authClient = client.authClient.extend({ prefixUrl: `http://${baseUrl}` });
+		client._webSocketUrl = `ws://${baseUrl}`;
+		client.client = client.client.extend({ prefixUrl: `http://${baseUrl}` });
+		return client;
+	};
+
 	let anyList;
 	beforeEach(function() {
 		connections = [];
+		clientIds = [];
 		userDataRequests = 0;
-		anyList = new AnyList({ email: 'x', password: 'x', credentialsFile: null });
-		anyList.clientId = 'test-client';
-		anyList.accessToken = 'old-token';
-		anyList.refreshToken = 'old-refresh';
-		anyList.authClient = anyList.authClient.extend({ prefixUrl: `http://${baseUrl}` });
-		anyList._webSocketUrl = `ws://${baseUrl}`;
-		anyList.client = anyList.client.extend({ prefixUrl: `http://${baseUrl}` });
+		refreshFails = false;
+		anyList = newClient('test-client', 'old-token');
 	});
 
 	afterEach(function() {
@@ -89,6 +108,45 @@ describe('websocket', function() {
 		anyList._setupWebSocket();
 		await waitFor(() => connections.length === 2);
 		expect(connections).to.deep.equal(['Bearer old-token', 'Bearer new-token']);
+	});
+
+	it('reconnects with the token it has when the refresh after a 4010 close fails', async function() {
+		refreshFails = true;
+		onConnection = socket => {
+			if (connections.length === 1) {
+				socket.close(4010);
+			}
+		};
+
+		anyList._setupWebSocket();
+		await waitFor(() => connections.length === 2);
+		expect(connections).to.deep.equal(['Bearer old-token', 'Bearer old-token']);
+	});
+
+	it('connects each account with its own client id and token', async function() {
+		const other = newClient('client-b', 'token-b');
+		anyList.clientId = 'client-a';
+		anyList.accessToken = 'token-a';
+		// The first connection of account A closes, so A reconnects.
+		onConnection = socket => {
+			if (connections.at(-1) === 'Bearer token-a' && connections.filter(a => a === 'Bearer token-a').length === 1) {
+				socket.close();
+			}
+		};
+
+		try {
+			anyList._setupWebSocket();
+			other._setupWebSocket();
+			await waitFor(() => connections.length === 3);
+		} finally {
+			other.teardown();
+		}
+
+		expect(connections.map((auth, i) => `${clientIds[i]} ${auth}`)).to.have.members([
+			'client-a Bearer token-a',
+			'client-a Bearer token-a',
+			'client-b Bearer token-b',
+		]);
 	});
 
 	it('reconnects when heartbeats stop arriving', async function() {

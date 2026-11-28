@@ -38,7 +38,7 @@ any.login().then(async () => {
   await walmart.removeItem(chips);
 
   // Add a new calendar event
-  const calEvent = any.createEvent({title: "Do Laundry"});
+  const calEvent = await any.createEvent({title: "Do Laundry"});
 
   await calEvent.save();
 
@@ -83,7 +83,7 @@ any.login().then(async () => {
     // Save test recipe
     await testRecipe.save();
 
-    const collection = any.createRecipeCollection({ name: 'ONLINE RECIPES' })
+    const collection = await any.createRecipeCollection({ name: 'ONLINE RECIPES' });
 
     await collection.save();
 
