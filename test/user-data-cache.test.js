@@ -320,6 +320,47 @@ describe('user data cache', function() {
 		expect(recipe.recipeDataId).to.equal('recipe-data');
 	});
 
+	it('keeps a meal plan date in any time zone', async function() {
+		respond = (request, res) => res.end(userData({
+			mealPlanningCalendarResponse: {
+				calendarId: 'calendar',
+				responseVersion: 1,
+				events: [{ identifier: 'dinner', calendarId: 'calendar', date: '2099-08-15' }],
+			},
+		}));
+		const timeZone = process.env.TZ;
+		try {
+			for (const zone of ['America/Los_Angeles', 'Europe/Berlin']) {
+				process.env.TZ = zone;
+				// eslint-disable-next-line no-await-in-loop
+				const [event] = await anyList.getMealPlanningCalendarEvents(true);
+				expect(event._encode().date, zone).to.equal('2099-08-15');
+				expect(event.date.toISOString().slice(0, 10), zone).to.equal('2099-08-15');
+			}
+		} finally {
+			if (timeZone === undefined) {
+				delete process.env.TZ;
+			} else {
+				process.env.TZ = timeZone;
+			}
+		}
+	});
+
+	it('sends only the recipe being added to or removed from a collection', async function() {
+		const [collection] = await anyList.getRecipeCollections(true);
+		await collection.addRecipe('bread');
+		await collection.removeRecipe('soup');
+
+		const sent = requests
+			.filter(r => r.url === '/data/user-recipe-data/update')
+			.map(r => pb.PBRecipeOperationList.decode(formPart(r.body, 'operations')).operations[0]);
+		expect(sent.map(op => [op.metadata.handlerId, op.recipeCollection.recipeIds])).to.deep.equal([
+			['add-recipes-to-collection', ['bread']],
+			['remove-recipes-from-collection', ['soup']],
+		]);
+		expect(collection.recipeIds).to.deep.equal(['bread']);
+	});
+
 	it('leaves its data alone when a collection edit fails', async function() {
 		anyList._webSocketOpen = true;
 		const [collection] = await anyList.getRecipeCollections(true);
